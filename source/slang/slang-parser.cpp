@@ -2991,7 +2991,19 @@ static Expr* tryParseGenericApp(Parser* parser, Expr* base)
         // If we have access to a semantic visitor, we can check the base
         // and see if it refers to a generic.
         auto checkedBase = parser->semanticsVisitor->CheckTerm(base);
-        if (auto declRefExpr = as<DeclRefExpr>(checkedBase))
+        // Checking can wrap the result in `let` bindings, e.g. when the base
+        // opens an existential so a member lookup can proceed. The wrapped
+        // term is what names (or fails to name) a generic, so classification
+        // looks through the bindings; the `base = checkedBase` replacement
+        // below must not drop them, so it still tests the wrapped result.
+        auto unwrapLetExpr = [](Expr* expr) -> Expr*
+        {
+            while (auto letExpr = as<LetExpr>(expr))
+                expr = letExpr->body;
+            return expr;
+        };
+        auto namedBase = unwrapLetExpr(checkedBase);
+        if (auto declRefExpr = as<DeclRefExpr>(namedBase))
         {
             if (declRefExpr->declRef.is<GenericDecl>())
             {
@@ -3014,7 +3026,7 @@ static Expr* tryParseGenericApp(Parser* parser, Expr* base)
                 baseKind = BaseGenericKind::NonGeneric;
             }
         }
-        else if (auto overloadedExpr = as<OverloadedExpr>(checkedBase))
+        else if (auto overloadedExpr = as<OverloadedExpr>(namedBase))
         {
             baseKind = BaseGenericKind::NonGeneric;
             for (auto candidate : overloadedExpr->lookupResult2)
@@ -3027,6 +3039,16 @@ static Expr* tryParseGenericApp(Parser* parser, Expr* base)
                     break;
                 }
             }
+        }
+        else
+        {
+            // A checked base that is not a declaration reference or an
+            // overload set (e.g. a vector swizzle like `v.x`) is a value,
+            // and only a reference to a generic, function or type can be
+            // applied to `<...>` arguments. Guessing `Unknown` here makes
+            // the speculative generic parse below swallow comparisons such
+            // as `v.x < y || v.x > (y)`, so treat it as non-generic.
+            baseKind = BaseGenericKind::NonGeneric;
         }
 
         if (as<MemberExpr>(base) &&
